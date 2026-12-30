@@ -1,0 +1,12 @@
+{
+  "name": "dovkie-tagger",
+  "version": "0.1.0",
+  "description": "Set the genre on whole albums by drag and drop",
+  "private": true,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.js"
+  }
+}

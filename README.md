@@ -1,0 +1,42 @@
+# Dovkie Tagger
+
+A page that runs on your Mac and sets the genre on whole albums by drag and
+drop, using only the genres listed in `genres.json`.
+
+## Run it
+
+Needs Node 18 or newer, and Python 3 with
+[mutagen](https://mutagen.readthedocs.io), the library that reads and writes
+the tags.
+
+```bash
+pip3 install --user mutagen   # once
+npm start                     # then open http://localhost:8090
+```
+
+It reads and edits the music in `~/Documents/Music`. Set `MUSIC` to use
+another folder, and `PORT` to use another port. Back up your music first.
+
+## How it works
+
+- Drag an album onto a genre, or select albums and click a genre. Click an
+  artist's name to select all of their albums.
+- **Undo** puts back the genres each track had before the last change, even
+  after a restart. Press it again to go back further, up to 20 changes. Tracks
+  you've retagged in another app since are left alone.
+- Covers come from an image in the album folder, or one embedded in a track. If
+  there's neither, the tagger asks your Lyrion server, if you've set `LMS` to its
+  address (such as `LMS=http://192.168.1.20:9000` in a file named `.env`). After
+  that, the album is looked up on [MusicBrainz](https://musicbrainz.org)
+  and its cover comes from the [Cover Art Archive](https://coverartarchive.org),
+  so the artist and album names are sent there. Those covers are only shown on
+  the page, never saved to your music.
+- Undo history and online covers are kept in `data/`, or the folder set in `DATA`.
+- Albums with no genre, mixed genres, or a genre outside your list are shown
+  first.
+- It handles FLAC, M4A, AIFF and MP3, and sets only the genre tag. A top-level
+  `Radio` folder is left alone.
+- It only listens on this Mac (127.0.0.1), and only answers its own page.
+
+If a music server such as Lyrion plays these files, rescan its library after
+tagging.

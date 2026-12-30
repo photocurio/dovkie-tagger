@@ -1,0 +1,232 @@
+// Dovkie Tagger: a page on this Mac for dragging albums onto genres.
+// It edits the files in ~/Documents/Music. Only listens on this Mac, never on
+// the network.
+//
+//   npm start      then open http://localhost:8090
+//
+// Settings: MUSIC (the library folder), PORT (default 8090), DATA (where the
+// undo history and the covers found online are kept, default ./data), LMS (your
+// Lyrion server, such as http://192.168.1.20:9000, to use its covers). They can
+// also go in a file named .env.
+
+const http = require( "http" )
+const crypto = require( "crypto" )
+const fs = require( "fs" )
+const os = require( "os" )
+const path = require( "path" )
+const { execFile } = require( "child_process" )
+const { findCover } = require( "./covers.js" )
+
+try { process.loadEnvFile( path.join( __dirname, ".env" ) ) } catch ( e ) {} // no .env, or Node before 20.12
+
+const ROOT = process.env.MUSIC || path.join( os.homedir(), "Documents", "Music" )
+const PORT = +process.env.PORT || 8090
+const HERE = __dirname
+const DATA = path.resolve( process.env.DATA || path.join( HERE, "data" ) )
+const UNDO = path.join( DATA, "undo" )
+const COVERS = path.join( DATA, "covers" )
+const LMS = process.env.LMS
+const MAX_UNDO = 20
+const PUBLIC = path.join( HERE, "public" )
+const GENRES = JSON.parse( fs.readFileSync( path.join( HERE, "genres.json" ), "utf8" ) )
+const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml" }
+
+function python ( args, binary ) {
+	return new Promise( function ( resolve, reject ) {
+		execFile( "python3", [ path.join( HERE, "tags.py" ), ...args ],
+			{ maxBuffer: 64 * 1024 * 1024, encoding: binary ? "buffer" : "utf8" },
+			function ( err, stdout, stderr ) {
+				if ( err ) return reject( new Error( String( stderr ).trim().split( "\n" ).pop() || err.message ) )
+				resolve( stdout )
+			} )
+	} )
+}
+
+// The album list, read once and then kept up to date after each change.
+let albums
+async function loadAlbums () {
+	if ( !albums ) albums = python( [ "scan", ROOT ] ).then( JSON.parse )
+	albums.catch( function () { albums = undefined } )
+	return albums
+}
+
+// Reads these albums again after a change. Returns just them.
+async function refresh ( dirs ) {
+	const list = await loadAlbums()
+	const known = new Set( list.map( function ( a ) { return a.dir } ) )
+	const still = dirs.filter( function ( d ) { return known.has( d ) && fs.existsSync( path.join( ROOT, d ) ) } )
+	const updated = still.length ? JSON.parse( await python( [ "album", ROOT, ...still ] ) ) : []
+	const byDir = new Map( updated.map( function ( a ) { return [ a.dir, a ] } ) )
+	albums = Promise.resolve( list.map( function ( a ) { return byDir.get( a.dir ) || a } ) )
+	return updated
+}
+
+// Each change leaves a file in the undo folder with the genres it replaced,
+// named by time, so the last name is the newest change.
+function undoIds () {
+	try {
+		return fs.readdirSync( UNDO ).filter( function ( f ) { return /^\d+\.json$/.test( f ) } ).sort().map( function ( f ) { return f.slice( 0, -5 ) } )
+	} catch ( e ) {
+		return []
+	}
+}
+
+// The newest change made in this music folder, or null.
+function lastChange () {
+	for ( const id of undoIds().reverse() ) {
+		try {
+			const log = JSON.parse( fs.readFileSync( path.join( UNDO, id + ".json" ), "utf8" ) )
+			if ( log.root === fs.realpathSync( ROOT ) ) return { id, genre: log.genre, dirs: log.dirs }
+		} catch ( e ) {}
+	}
+	return null
+}
+
+function undoInfo () {
+	const last = lastChange()
+	return last && { id: last.id, genre: last.genre, albums: last.dirs.length }
+}
+
+// Changes run one at a time, even from two windows.
+let queue = Promise.resolve()
+function oneAtATime ( job ) {
+	const result = queue.then( job )
+	queue = result.catch( function () {} )
+	return result
+}
+
+// Changes whenever a file in the album folder is added, removed or replaced.
+async function folderState ( dir ) {
+	const folder = path.join( ROOT, dir )
+	const names = ( await fs.promises.readdir( folder ) ).sort()
+	const stats = await Promise.all( names.map( function ( n ) {
+		return fs.promises.stat( path.join( folder, n ) ).catch( function () { return null } )
+	} ) )
+	return names.map( function ( n, i ) { return `${n} ${stats[i]?.size} ${stats[i]?.mtimeMs}` } ).join( "\n" )
+}
+
+// Covers found on disk, looked for again when the album folder changes.
+const covers = new Map()
+async function localCover ( dir ) {
+	const state = await folderState( dir )
+	if ( covers.get( dir )?.state !== state ) {
+		const img = python( [ "cover", ROOT, dir ], true )
+		covers.set( dir, { state, img } )
+		img.catch( function () { covers.delete( dir ) } )
+	}
+	return covers.get( dir ).img
+}
+
+// The browser keeps the image, but asks each time whether it's still the same.
+function sendImage ( req, res, img ) {
+	const tag = `"${crypto.createHash( "sha1" ).update( img ).digest( "hex" )}"`
+	const headers = { "Cache-Control": "no-cache", "ETag": tag }
+	if ( req.headers["if-none-match"] === tag ) {
+		res.writeHead( 304, headers )
+		return res.end()
+	}
+	const type = img[0] === 0x89 ? "image/png" : img.subarray( 8, 12 ).toString() === "WEBP" ? "image/webp" : "image/jpeg"
+	res.writeHead( 200, { ...headers, "Content-Type": type } )
+	res.end( img )
+}
+
+function send ( res, status, body, type = "application/json" ) {
+	res.writeHead( status, { "Content-Type": type, "Cache-Control": "no-store" } )
+	res.end( type === "application/json" ? JSON.stringify( body ) : body )
+}
+
+function readJson ( req ) {
+	return new Promise( function ( resolve, reject ) {
+		let body = ""
+		req.on( "data", function ( c ) {
+			body += c
+			if ( body.length > 1e6 ) req.destroy()
+		} )
+		req.on( "end", function () {
+			try { resolve( JSON.parse( body ) ) } catch ( e ) { reject( new Error( "Bad JSON" ) ) }
+		} )
+	} )
+}
+
+http.createServer( async function ( req, res ) {
+	// This server changes files, so it only answers pages it served itself:
+	// no other host name (stops DNS rebinding), no other website's requests.
+	const host = String( req.headers.host || "" ).replace( /:\d+$/, "" )
+	if ( ![ "localhost", "127.0.0.1", "[::1]" ].includes( host ) ) return send( res, 421, { error: "Unknown host name" } )
+	let url
+	try {
+		url = new URL( req.url, "http://localhost" )
+		decodeURIComponent( url.pathname )
+	} catch ( e ) {
+		return send( res, 400, { error: "Bad request" } )
+	}
+
+	try {
+		if ( url.pathname === "/api/albums" && req.method === "GET" ) {
+			return send( res, 200, { genres: GENRES, albums: await loadAlbums(), undo: undoInfo() } )
+		}
+
+		if ( [ "/api/genre", "/api/undo" ].includes( url.pathname ) && req.method === "POST" ) {
+			const origin = req.headers.origin
+			if ( !String( req.headers["content-type"] ).startsWith( "application/json" ) ) return send( res, 415, { error: "Send JSON" } )
+			if ( origin && new URL( origin ).hostname !== host ) return send( res, 403, { error: "Wrong origin" } )
+			const { genre, dirs, id } = await readJson( req )
+
+			if ( url.pathname === "/api/undo" ) {
+				return await oneAtATime( async function () {
+					const last = lastChange()
+					if ( !last || last.id !== id ) return send( res, 409, { error: "That isn't the latest change any more. Reload the page." } )
+					const result = JSON.parse( await python( [ "undo", ROOT, path.join( UNDO, id + ".json" ) ] ) )
+					send( res, 200, { ...result, albums: await refresh( last.dirs ), undo: undoInfo() } )
+				} )
+			}
+
+			const list = await loadAlbums()
+			const known = new Set( list.map( function ( a ) { return a.dir } ) )
+			if ( !GENRES.includes( genre ) ) return send( res, 400, { error: "That genre isn't in genres.json" } )
+			if ( !Array.isArray( dirs ) || !dirs.length || !dirs.every( function ( d ) { return known.has( d ) } ) ) {
+				return send( res, 400, { error: "Unknown album" } )
+			}
+			return await oneAtATime( async function () {
+				fs.mkdirSync( UNDO, { recursive: true } )
+				const newId = String( Math.max( Date.now(), +( undoIds().pop() || 0 ) + 1 ) )
+				let result
+				try {
+					result = JSON.parse( await python( [ "change", ROOT, path.join( UNDO, newId + ".json" ), genre, ...dirs ] ) )
+				} catch ( err ) {
+					// Some tracks may have changed already: show them as they are, with Undo.
+					return send( res, 500, { error: err.message, albums: await refresh( dirs ), undo: undoInfo() } )
+				}
+				for ( const old of undoIds().slice( 0, -MAX_UNDO ) ) fs.unlinkSync( path.join( UNDO, old + ".json" ) )
+				send( res, 200, { tracks: result.tracks, albums: await refresh( dirs ), undo: undoInfo() } )
+			} )
+		}
+
+		if ( url.pathname === "/cover" && req.method === "GET" ) {
+			const dir = url.searchParams.get( "dir" )
+			const album = ( await loadAlbums() ).find( function ( a ) { return a.dir === dir } )
+			if ( !album ) return send( res, 404, { error: "Unknown album" } )
+			let img = await localCover( dir )
+			// The page asks for online covers separately, one at a time, because they can be slow.
+			if ( !img.length && url.searchParams.has( "online" ) ) img = await findCover( album.artist, album.album, COVERS, LMS )
+			if ( !img?.length ) return send( res, 404, { error: "No cover" } )
+			return sendImage( req, res, img )
+		}
+
+		if ( req.method === "GET" ) {
+			const name = url.pathname === "/" ? "index.html" : url.pathname.slice( 1 )
+			if ( !/^[\w.-]+$/.test( name ) ) return send( res, 404, { error: "Not found" } )
+			const file = path.join( PUBLIC, name )
+			return fs.readFile( file, function ( err, data ) {
+				if ( err ) return send( res, 404, { error: "Not found" } )
+				send( res, 200, data, TYPES[path.extname( file )] || "application/octet-stream" )
+			} )
+		}
+
+		send( res, 405, { error: "Method not allowed" } )
+	} catch ( err ) {
+		send( res, 500, { error: err.message } )
+	}
+} ).listen( PORT, "127.0.0.1", function () {
+	console.log( `Dovkie Tagger on http://localhost:${PORT}, editing ${ROOT}` )
+} )

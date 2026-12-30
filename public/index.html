@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="color-scheme" content="light dark">
+	<title>Dovkie Tagger</title>
+	<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+	<link rel="stylesheet" href="/style.css">
+	<script type="module" src="/app.js"></script>
+</head>
+<body>
+	<aside id="genres" aria-label="Genres"></aside>
+	<main>
+		<header class="top">
+			<h1>Dovkie Tagger</h1>
+			<p class="sub">Drag albums onto a genre, or select some and click a genre.
+				Click an artist's name to select all their albums.</p>
+			<p class="status"><span id="status" aria-live="polite"></span> <button id="undo" hidden></button></p>
+		</header>
+		<div id="albums"><p class="sub">Reading your library…</p></div>
+		<p class="sub foot">Changes are saved to the files in your Music folder straight away.
+			Rescan your music server's library to see them there.</p>
+	</main>
+</body>
+</html>
