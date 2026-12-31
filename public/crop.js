@@ -165,6 +165,30 @@ box.addEventListener( "keydown", function ( e ) {
 	show()
 } )
 
+// How different two pictures look, from 0 to 255, whatever their sizes.
+export async function difference ( ...pictures ) {
+	const [ a, b ] = await Promise.all( pictures.map( async function ( p ) {
+		const canvas = Object.assign( document.createElement( "canvas" ), { width: 16, height: 16 } )
+		const c = canvas.getContext( "2d" )
+		c.imageSmoothingQuality = "high"
+		c.drawImage( await createImageBitmap( p ), 0, 0, 16, 16 )
+		return c.getImageData( 0, 0, 16, 16 ).data
+	} ) )
+	return a.reduce( function ( sum, v, i ) { return sum + Math.abs( v - b[i] ) }, 0 ) / ( 16 * 16 * 3 )
+}
+
+// The uncropped cover at this address, ready to go into the tracks.
+export async function wholeCover ( address ) {
+	const blob = await ( await fetch( address ) ).blob()
+	const image = await createImageBitmap( blob )
+	const scale = Math.min( 1, EMBED / Math.max( image.width, image.height ) )
+	const canvas = Object.assign( document.createElement( "canvas" ), { width: Math.round( image.width * scale ), height: Math.round( image.height * scale ) } )
+	const c = canvas.getContext( "2d" )
+	c.imageSmoothingQuality = "high"
+	c.drawImage( image, 0, 0, canvas.width, canvas.height )
+	return { image: null, embed: encode( canvas, "image/jpeg" ), width: canvas.width, height: canvas.height }
+}
+
 // The picture as base64, without the "data:" part.
 function encode ( canvas, type ) {
 	if ( type === "image/jpeg" ) { // it has no see-through parts, so put white behind them

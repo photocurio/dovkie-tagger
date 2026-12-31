@@ -2,7 +2,7 @@
 // genre (or selecting them and clicking a genre) posts to /api/genre, which
 // writes the genre into every track of those albums.
 
-import { openCropper } from "/crop.js"
+import { openCropper, wholeCover, difference } from "/crop.js"
 
 let GENRES = []
 let albums = []
@@ -208,6 +208,7 @@ const dialog = document.getElementById( "edit" )
 const form = dialog.querySelector( "form" )
 const folderNote = document.getElementById( "edit-folder" )
 let editing = null
+const DIFFERENT = 8 // how far apart two covers are, out of 255, before they count as different
 let asked = 0
 let moveChosen = false // whether you've clicked the folder box yourself
 
@@ -227,31 +228,72 @@ function openEditor ( dir ) {
 	previewFolder()
 }
 
+// Lyrion shows the cover inside the tracks before an image in the folder, so
+// swapping the image alone changes nothing there. This says when they differ.
+const innerRow = document.getElementById( "edit-inner" )
+const innerImage = innerRow.querySelector( "img" )
+let checked = 0
+async function checkInner ( album ) {
+	const ask = ++checked
+	innerRow.hidden = true
+	const res = await fetch( coverAddress( album.dir ) + "&inner" ).catch( function () { return null } )
+	if ( !res?.ok ) return
+	const inner = res.headers.get( "content-type" ).startsWith( "image/" ) ? await res.blob() : null
+	const apart = inner && await difference( coverImage, inner ).catch( function () { return 0 } )
+	if ( ask !== checked || editing !== album || ( inner && apart < DIFFERENT ) ) return
+	URL.revokeObjectURL( innerImage.src )
+	innerImage.hidden = !inner
+	if ( inner ) innerImage.src = URL.createObjectURL( inner )
+	innerRow.querySelector( "span" ).textContent = inner
+		? "The tracks still hold this cover, and Lyrion shows that one."
+		: "This cover isn't inside the tracks, so Lyrion may show another one."
+	innerRow.hidden = false
+}
+
+document.getElementById( "edit-embed" ).addEventListener( "click", async function () {
+	if ( saving ) return
+	const album = editing
+	const button = this
+	button.disabled = true
+	try {
+		await saveCover( album, await wholeCover( coverImage.src ), "Put the cover into" )
+	} catch ( err ) {
+		innerRow.querySelector( "span" ).textContent = "Couldn't save: " + err.message
+	}
+	button.disabled = false
+} )
+
+// Saves a cover, then shows it as it is now, even if that stopped halfway.
+async function saveCover ( album, cover, did ) {
+	if ( saving ) throw new Error( "another change is being saved" )
+	saving = true
+	try {
+		const body = await post( "/api/crop", { dir: album.dir, ...cover } )
+		status.textContent = `${did} ${album.album} (${count( body.tracks, "track" )}${body.image ? " and the image in its folder" : ""}).`
+	} finally {
+		saving = false
+		coverChanged( album.dir )
+		render()
+		editing = albums.find( function ( a ) { return a.dir === editing?.dir } ) || editing
+		if ( editing?.dir === album.dir ) showCover()
+	}
+}
+
 // The album's cover, with a button to crop it. Hidden if there's no cover.
 const coverRow = document.getElementById( "edit-cover" )
 const coverImage = coverRow.querySelector( "img" )
-coverImage.addEventListener( "load", function () { coverRow.hidden = false } )
+coverImage.addEventListener( "load", function () {
+	coverRow.hidden = false
+	checkInner( editing )
+} )
 function showCover () {
-	coverRow.hidden = true
+	coverRow.hidden = innerRow.hidden = true
 	coverImage.src = coverAddress( editing.dir ) + "&online"
 }
 
 document.getElementById( "edit-crop" ).addEventListener( "click", function () {
 	const album = editing
-	openCropper( coverImage.src, async function ( crop ) {
-		if ( saving ) throw new Error( "another change is being saved" )
-		saving = true
-		try {
-			const body = await post( "/api/crop", { dir: album.dir, ...crop } )
-			status.textContent = `Cropped the cover of ${album.album} (${count( body.tracks, "track" )}${body.image ? " and the image in its folder" : ""}).`
-		} finally {
-			// Even if it stopped halfway, show the cover as it is now.
-			saving = false
-			coverChanged( album.dir )
-			render()
-			if ( editing === album || editing?.dir === album.dir ) showCover()
-		}
-	} )
+	openCropper( coverImage.src, function ( crop ) { return saveCover( album, crop, "Cropped the cover of" ) } )
 } )
 
 // Says when the album first came out, if that isn't the year it has.

@@ -124,7 +124,7 @@ function undoInfo () {
 	const last = lastChange()
 	if ( !last ) return null
 	const n = last.dirs.length
-	return { id: last.id, label: last.edit ? `edit of ${last.edit.album}` : last.crop ? `crop of ${last.crop.album}` : `${last.genre} on ${n} album${n === 1 ? "" : "s"}` }
+	return { id: last.id, label: last.edit ? `edit of ${last.edit.album}` : last.crop ? `${last.crop.whole ? "new cover" : "crop"} of ${last.crop.album}` : `${last.genre} on ${n} album${n === 1 ? "" : "s"}` }
 }
 
 // Changes run one at a time, even from two windows.
@@ -270,11 +270,12 @@ http.createServer( async function ( req, res ) {
 				} )
 			}
 
-			// Saves a cropped cover, made by the page, in one album.
+			// Saves a cropped cover, made by the page, in one album. Without an "image",
+			// the cover only goes into the tracks.
 			if ( url.pathname === "/api/crop" ) {
 				const { dir, image, embed, width, height } = body
 				const size = function ( n ) { return Number.isInteger( n ) && n > 0 && n < 20000 }
-				if ( typeof image !== "string" || typeof embed !== "string" || !size( width ) || !size( height ) ) return send( res, 400, { error: "Bad request" } )
+				if ( ( typeof image !== "string" && image !== null ) || typeof embed !== "string" || !size( width ) || !size( height ) ) return send( res, 400, { error: "Bad request" } )
 				if ( !( await loadAlbums() ).some( function ( a ) { return a.dir === dir } ) ) return send( res, 400, { error: "Unknown album" } )
 				return await oneAtATime( async function () {
 					const file = newUndoFile()
@@ -322,6 +323,12 @@ http.createServer( async function ( req, res ) {
 			const album = ( await loadAlbums() ).find( function ( a ) { return a.dir === dir } )
 			if ( !album ) return send( res, 404, { error: "Unknown album" } )
 			let img = await localCover( dir )
+			// What the tracks hold, which is the cover Lyrion shows.
+			if ( url.searchParams.has( "inner" ) ) {
+				const inner = await python( [ "inner", ROOT, dir ], { binary: true } )
+				if ( inner.length ) return sendImage( req, res, inner )
+				return img.length ? send( res, 200, { none: true } ) : send( res, 404, { error: "No cover" } )
+			}
 			// The page asks for online covers separately, one at a time, because they can be slow.
 			if ( !img.length && url.searchParams.has( "online" ) ) img = await findCover( album.artist, album.album, COVERS, LMS )
 			if ( !img?.length ) return send( res, 404, { error: "No cover" } )

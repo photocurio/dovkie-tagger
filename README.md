@@ -36,6 +36,9 @@ another folder, and `PORT` to use another port. Back up your music first.
   suggests where a white border ends, and you can drag the edges before saving.
   The cropped cover goes into every track, because Lyrion shows that one first,
   and replaces the image in the album folder if there is one.
+- If you swap the image in an album folder yourself, the tracks may still hold
+  the old cover, and Lyrion shows that one. The Edit window says so, and **Use
+  the new cover** puts the folder's image into every track.
 - **Undo** puts back what the last change, edit or crop replaced, even after a
   restart. Press it again to go back further, up to 20 changes. Tracks you've
   retagged in another app since are left alone.

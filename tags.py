@@ -15,9 +15,11 @@
                                            {"image": ..., "embed": ..., "width": ..., "height": ...},
                                            pictures in base64. "embed" goes into every track, and
                                            is width x height. "image" replaces the image file in
-                                           the folder, if there is one.
+                                           the folder, if there is one. A null "image"
+                                           leaves that file as it is.
     python3 tags.py undo ROOT LOG          puts back what the change, edit or crop in LOG replaced
     python3 tags.py cover ROOT DIR         the album's cover image, as raw bytes
+    python3 tags.py inner ROOT DIR         the same, but only looking inside the tracks
 
 DIR is relative to ROOT. Only genre, album, artist and year tags and covers are ever written.
 """
@@ -504,6 +506,10 @@ def cover(root, rel):
     if image:
         with open(os.path.join(path, image), "rb") as fh:
             return fh.read()
+    return inner_cover(path)
+
+
+def inner_cover(path):
     for t in tracks(path):
         f = mutagen.File(t)
         pics = pictures(f) if f is not None else []
@@ -531,8 +537,8 @@ def crop(root, log_path, rel, want):
     """Lyrion shows the picture inside the tracks before any image file, and can
     hold on to a cover it found online until the tracks change. So the cropped
     cover goes into every track, as well as over the folder's image file."""
-    image, embed = (base64.b64decode(want[k], validate=True) for k in ("image", "embed"))
-    if not kind(image) or not kind(embed):
+    image, embed = (base64.b64decode(want[k], validate=True) if want[k] else None for k in ("image", "embed"))
+    if not embed or not kind(embed) or (image is not None and not kind(image)):
         raise ValueError("the cropped cover isn't a JPEG or PNG image")
     path = os.path.join(root, rel)
     files = tracks(path)
@@ -545,7 +551,7 @@ def crop(root, log_path, rel, want):
 
     log = [{"file": os.path.join(rel, os.path.basename(t)), "old": [dict(p, data=keep(p["data"])) for p in pictures(f)]} for t, f in zip(files, opened)]
     images = []
-    name = folder_image(path)
+    name = folder_image(path) if image else None
     if name:
         with open(os.path.join(path, name), "rb") as fh:
             old = fh.read()
@@ -557,7 +563,7 @@ def crop(root, log_path, rel, want):
                     raise ValueError("there's already a file called " + new)
                 images.append({"file": os.path.join(rel, name), "old": keep(old), "new": None})
         images.append({"file": os.path.join(rel, new), "old": keep(old) if new == name else None, "new": digest(image)})
-    write_log(log_path, {"root": os.path.realpath(root), "crop": {"album": names(opened, rel)[0]}, "dirs": [rel],
+    write_log(log_path, {"root": os.path.realpath(root), "crop": {"album": names(opened, rel)[0], "whole": not image}, "dirs": [rel],
                          "embedded": digest(embed), "pictures": kept, "images": images, "tracks": log})
     for f in opened:
         pics = pictures(f)
@@ -666,6 +672,8 @@ def main(argv):
         print(json.dumps(undo(root, argv[3])))
     elif cmd == "cover":
         sys.stdout.buffer.write(cover(root, inside(root, argv[3])))
+    elif cmd == "inner":
+        sys.stdout.buffer.write(inner_cover(os.path.join(root, inside(root, argv[3]))))
     else:
         raise SystemExit(__doc__)
 
