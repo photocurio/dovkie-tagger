@@ -6,8 +6,9 @@
 //
 // Settings: MUSIC (the library folder), PORT (default 8090), DATA (where the
 // undo history and the covers found online are kept, default ./data), LMS (your
-// Lyrion server, such as http://192.168.1.20:9000, to use its covers). They can
-// also go in a file named .env.
+// Lyrion server, such as http://192.168.1.20:9000, to use its covers), GENRES
+// (the list of genres, default ./genres.json). They can also go in a file named
+// .env.
 
 const http = require( "http" )
 const crypto = require( "crypto" )
@@ -28,8 +29,26 @@ const COVERS = path.join( DATA, "covers" )
 const LMS = process.env.LMS
 const MAX_UNDO = 20
 const PUBLIC = path.join( HERE, "public" )
-const GENRES = JSON.parse( fs.readFileSync( path.join( HERE, "genres.json" ), "utf8" ) )
+const GENRES_FILE = path.resolve( process.env.GENRES || path.join( HERE, "genres.json" ) )
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml" }
+
+// Your genres, read again each time so edits show up when the page is reloaded.
+// While the file has a mistake in it, the last good list stays in use.
+let goodGenres = []
+function readGenres () {
+	try {
+		const list = JSON.parse( fs.readFileSync( GENRES_FILE, "utf8" ) )
+		if ( !Array.isArray( list ) || !list.length || !list.every( function ( g ) { return typeof g === "string" && g.trim() } ) ) {
+			throw new Error( "it should be a list of names in quotes" )
+		}
+		goodGenres = [ ...new Set( list.map( function ( g ) { return g.trim() } ) ) ]
+		return { genres: goodGenres }
+	} catch ( err ) {
+		return { genres: goodGenres, genresError: `Couldn't read genres.json (${err.message}).`
+			+ ( goodGenres.length ? " Still using the last list that worked." : "" ) }
+	}
+}
+readGenres()
 
 function python ( args, binary ) {
 	return new Promise( function ( resolve, reject ) {
@@ -163,7 +182,7 @@ http.createServer( async function ( req, res ) {
 
 	try {
 		if ( url.pathname === "/api/albums" && req.method === "GET" ) {
-			return send( res, 200, { genres: GENRES, albums: await loadAlbums(), undo: undoInfo() } )
+			return send( res, 200, { ...readGenres(), albums: await loadAlbums(), undo: undoInfo() } )
 		}
 
 		if ( [ "/api/genre", "/api/undo" ].includes( url.pathname ) && req.method === "POST" ) {
@@ -183,7 +202,7 @@ http.createServer( async function ( req, res ) {
 
 			const list = await loadAlbums()
 			const known = new Set( list.map( function ( a ) { return a.dir } ) )
-			if ( !GENRES.includes( genre ) ) return send( res, 400, { error: "That genre isn't in genres.json" } )
+			if ( !readGenres().genres.includes( genre ) ) return send( res, 400, { error: "That genre isn't in genres.json" } )
 			if ( !Array.isArray( dirs ) || !dirs.length || !dirs.every( function ( d ) { return known.has( d ) } ) ) {
 				return send( res, 400, { error: "Unknown album" } )
 			}

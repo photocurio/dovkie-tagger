@@ -61,7 +61,8 @@ function render () {
 	list.innerHTML = [ ...groups ].filter( function ( [ , items ] ) { return items.length } ).map( function ( [ name, items ] ) {
 		items.sort( function ( a, b ) { return cmp( a.artist, b.artist ) || cmp( a.year, b.year ) || cmp( a.album, b.album ) } )
 		return `<h2>${esc( name )} <small>${items.length}</small>${HINTS[name] ? `<span class="hint">${HINTS[name]}</span>` : ""}</h2>
-			<div class="grid">${items.map( card ).join( "" )}</div>`
+			<div class="grid">${items.map( card ).join( "" )}</div>
+			<hr>`
 	} ).join( "" )
 
 	zones.innerHTML = `<p class="label">Genres</p>` + GENRES.map( function ( g ) {
@@ -229,6 +230,7 @@ async function start () {
 		GENRES = body.genres
 		albums = body.albums
 		undo = body.undo
+		if ( body.genresError ) status.textContent = body.genresError
 		render()
 	} catch ( err ) {
 		list.innerHTML = `<p class="sub">Couldn't read your library: ${esc( err.message )}</p>`
