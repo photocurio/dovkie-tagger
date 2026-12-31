@@ -25,5 +25,17 @@
 		<p class="sub foot">Changes are saved to the files in your Music folder straight away.
 			Rescan your music server's library to see them there.</p>
 	</main>
+	<dialog id="edit" aria-labelledby="edit-heading">
+		<form method="dialog">
+			<h2 id="edit-heading">Edit album</h2>
+			<label>Album title <input name="album" required maxlength="300" autocomplete="off"></label>
+			<label>Artist <input name="artist" required maxlength="300" autocomplete="off" list="artists"></label>
+			<datalist id="artists"></datalist>
+			<label class="check"><input type="checkbox" name="move"> Move the folder to match</label>
+			<p id="edit-folder" class="sub" aria-live="polite"></p>
+			<p class="buttons"><button type="button" class="small" id="edit-cancel">Cancel</button>
+				<button type="submit" class="small" id="edit-save">Save</button></p>
+		</form>
+	</dialog>
 </body>
 </html>

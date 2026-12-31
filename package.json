@@ -7,6 +7,6 @@
     "node": ">=18"
   },
   "scripts": {
-    "start": "node server.js"
+    "start": "node --watch --watch-preserve-output server.js"
   }
 }

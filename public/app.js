@@ -7,7 +7,7 @@ let albums = []
 const selected = new Set()
 let dragged = []
 let saving = false
-let undo = null // the last change, if it can be undone: { id, genre, albums }
+let undo = null // the last change, if it can be undone: { id, label }
 
 const zones = document.getElementById( "genres" )
 const list = document.getElementById( "albums" )
@@ -50,6 +50,7 @@ function card ( a ) {
 			: `<img loading="lazy" src="${online.get( a.dir ) || "/cover?scan=" + scans + "&dir=" + encodeURIComponent( a.dir )}" alt="">`}
 		<span class="title">${esc( a.album )}</span>
 		<button class="artist" data-artist="${esc( a.artist )}">${esc( a.artist )}${a.year ? " · " + esc( a.year ) : ""}</button>
+		<button class="edit" data-edit="${esc( a.dir )}" aria-label="Edit ${esc( a.album )}">Edit</button>
 		${note ? `<span class="genre">${esc( note )}</span>` : ""}
 	</div>`
 }
@@ -76,7 +77,7 @@ function render () {
 	undoButton.hidden = !undo
 	undoButton.disabled = saving
 	rescanButton.disabled = saving
-	if ( undo ) undoButton.textContent = `Undo ${undo.genre} on ${count( undo.albums, "album" )}`
+	if ( undo ) undoButton.textContent = `Undo ${undo.label}`
 }
 
 function count ( n, word ) {
@@ -96,8 +97,17 @@ async function post ( url, data ) {
 		albums = albums.map( function ( a ) { return byDir.get( a.dir ) || a } )
 		undo = body.undo
 	}
+	if ( body.library ) showLibrary( body )
 	if ( !res.ok ) throw new Error( body.error || res.statusText )
 	return body
+}
+
+// Takes in a freshly read library.
+function showLibrary ( body ) {
+	albums = body.library
+	undo = body.undo
+	const now = new Set( albums.map( function ( a ) { return a.dir } ) )
+	for ( const d of selected ) if ( !now.has( d ) ) selected.delete( d )
 }
 
 async function apply ( genre, dirs ) {
@@ -124,7 +134,10 @@ undoButton.addEventListener( "click", async function () {
 	render()
 	try {
 		const body = await post( "/api/undo", { id: undo.id } )
-		status.textContent = `Put back the old genres on ${count( body.restored, "track" )}.`
+		status.textContent = body.edit ? "Put back the old title, artist and folder."
+				+ ( body.skipped ? ` Left ${count( body.skipped, "track" )} alone, changed or moved since.` : "" )
+				+ ( body.failed ? ` Couldn't change ${count( body.failed, "track" )}: ${body.error}` : "" )
+			: `Put back the old genres on ${count( body.restored, "track" )}.`
 			+ ( body.skipped ? ` Left ${count( body.skipped, "track" )} alone, changed or moved since.` : "" )
 			+ ( body.failed ? ` Couldn't change ${count( body.failed, "track" )}: ${body.error}` : "" )
 	} catch ( err ) {
@@ -165,9 +178,79 @@ rescanButton.addEventListener( "click", async function () {
 	render()
 } )
 
+// Editing one album's title and artist.
+const dialog = document.getElementById( "edit" )
+const form = dialog.querySelector( "form" )
+const folderNote = document.getElementById( "edit-folder" )
+let editing = null
+let asked = 0
+
+function openEditor ( dir ) {
+	editing = albums.find( function ( a ) { return a.dir === dir } )
+	if ( !editing || saving ) return
+	form.album.value = editing.album
+	form.artist.value = editing.artist
+	form.move.checked = true
+	document.getElementById( "artists" ).innerHTML = [ ...new Set( albums.map( function ( a ) { return a.artist } ) ) ].sort( cmp )
+		.map( function ( a ) { return `<option value="${esc( a )}">` } ).join( "" )
+	dialog.showModal()
+	previewFolder()
+}
+
+// Shows where the folder would go, or why it can't.
+async function previewFolder () {
+	const ask = ++asked
+	const save = document.getElementById( "edit-save" )
+	const show = function ( text, problem ) {
+		if ( ask !== asked ) return
+		folderNote.textContent = text
+		folderNote.classList.toggle( "problem", !!problem )
+		save.disabled = !!problem
+	}
+	if ( !form.album.value.trim() || !form.artist.value.trim() ) return show( "Fill in both the title and the artist.", true )
+	if ( !form.move.checked ) return show( `The folder stays at ${editing.dir}` )
+	try {
+		const { folder } = await post( "/api/edit", { dir: editing.dir, album: form.album.value, artist: form.artist.value, preview: true } )
+		show( folder ? `${editing.dir} → ${folder}` : `The folder stays at ${editing.dir}` )
+	} catch ( err ) {
+		show( "Can't move the folder: " + err.message.replace( /^ValueError: /, "" ), true )
+	}
+}
+
+let typing
+form.addEventListener( "input", function () {
+	clearTimeout( typing )
+	asked++ // forget an answer about what was typed before
+	document.getElementById( "edit-save" ).disabled = true
+	typing = setTimeout( previewFolder, 250 )
+} )
+document.getElementById( "edit-cancel" ).addEventListener( "click", function () { dialog.close() } )
+
+form.addEventListener( "submit", async function ( e ) {
+	e.preventDefault()
+	if ( saving ) return
+	const want = { dir: editing.dir, album: form.album.value, artist: form.artist.value, move: form.move.checked }
+	saving = true
+	dialog.close()
+	status.textContent = `Saving ${want.album}…`
+	render()
+	try {
+		const body = await post( "/api/edit", want )
+		status.textContent = body.tracks || body.dir !== want.dir
+			? `Saved ${want.album}` + ( body.tracks ? ` (${count( body.tracks, "track" )})` : "" ) + ( body.dir !== want.dir ? `, now in ${body.dir}.` : "." )
+			: "Nothing to change."
+	} catch ( err ) {
+		status.textContent = "Couldn't save: " + err.message
+	}
+	saving = false
+	render()
+} )
+
 // Selecting: click a card to toggle it; click an artist to select all of
 // their albums (or clear them, if they're all selected already).
 list.addEventListener( "click", function ( e ) {
+	const edit = e.target.closest( "[data-edit]" )
+	if ( edit ) return openEditor( edit.dataset.edit )
 	const artist = e.target.closest( "[data-artist]" )
 	if ( artist ) {
 		const dirs = albums.filter( function ( a ) { return a.artist === artist.dataset.artist } ).map( function ( a ) { return a.dir } )

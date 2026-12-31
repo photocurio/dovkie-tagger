@@ -97,12 +97,21 @@ function undoIds () {
 	}
 }
 
+function newUndoFile () {
+	fs.mkdirSync( UNDO, { recursive: true } )
+	return path.join( UNDO, Math.max( Date.now(), +( undoIds().pop() || 0 ) + 1 ) + ".json" )
+}
+
+function trimUndo () {
+	for ( const old of undoIds().slice( 0, -MAX_UNDO ) ) fs.unlinkSync( path.join( UNDO, old + ".json" ) )
+}
+
 // The newest change made in this music folder, or null.
 function lastChange () {
 	for ( const id of undoIds().reverse() ) {
 		try {
 			const log = JSON.parse( fs.readFileSync( path.join( UNDO, id + ".json" ), "utf8" ) )
-			if ( log.root === fs.realpathSync( ROOT ) ) return { id, genre: log.genre, dirs: log.dirs }
+			if ( log.root === fs.realpathSync( ROOT ) ) return { id, genre: log.genre, edit: log.edit, dirs: log.dirs }
 		} catch ( e ) {}
 	}
 	return null
@@ -110,12 +119,16 @@ function lastChange () {
 
 function undoInfo () {
 	const last = lastChange()
-	return last && { id: last.id, genre: last.genre, albums: last.dirs.length }
+	if ( !last ) return null
+	const n = last.dirs.length
+	return { id: last.id, label: last.edit ? `edit of ${last.edit.album}` : `${last.genre} on ${n} album${n === 1 ? "" : "s"}` }
 }
 
 // Changes run one at a time, even from two windows.
 let queue = Promise.resolve()
+let stopping = false
 function oneAtATime ( job ) {
+	if ( stopping ) return Promise.reject( new Error( "The tagger is restarting. Try again in a moment." ) )
 	const result = queue.then( job )
 	queue = result.catch( function () {} )
 	return result
@@ -132,6 +145,13 @@ async function folderState ( dir ) {
 }
 
 // Covers found on disk, looked for again when the album folder changes.
+// "npm start" restarts the server when its code changes. A change that's being
+// saved finishes first, and its answer gets a moment to reach the page.
+process.on( "SIGTERM", function () {
+	stopping = true
+	queue.then( function () { setTimeout( function () { process.exit( 0 ) }, 200 ) } )
+} )
+
 const covers = new Map()
 async function localCover ( dir ) {
 	const state = await folderState( dir )
@@ -192,11 +212,12 @@ http.createServer( async function ( req, res ) {
 			return send( res, 200, { ...readGenres(), albums: await loadAlbums(), undo: undoInfo() } )
 		}
 
-		if ( [ "/api/genre", "/api/undo", "/api/rescan" ].includes( url.pathname ) && req.method === "POST" ) {
+		if ( [ "/api/genre", "/api/undo", "/api/rescan", "/api/edit" ].includes( url.pathname ) && req.method === "POST" ) {
 			const origin = req.headers.origin
 			if ( !String( req.headers["content-type"] ).startsWith( "application/json" ) ) return send( res, 415, { error: "Send JSON" } )
 			if ( origin && new URL( origin ).hostname !== host ) return send( res, 403, { error: "Wrong origin" } )
-			const { genre, dirs, id } = await readJson( req )
+			const body = await readJson( req )
+			const { genre, dirs, id } = body
 
 			if ( url.pathname === "/api/rescan" ) {
 				return await oneAtATime( async function () {
@@ -210,7 +231,33 @@ http.createServer( async function ( req, res ) {
 					const last = lastChange()
 					if ( !last || last.id !== id ) return send( res, 409, { error: "That isn't the latest change any more. Reload the page." } )
 					const result = JSON.parse( await python( [ "undo", ROOT, path.join( UNDO, id + ".json" ) ] ) )
+					if ( last.edit ) {
+						await rescan()
+						return send( res, 200, { ...result, edit: true, library: await loadAlbums(), undo: undoInfo() } )
+					}
 					send( res, 200, { ...result, albums: await refresh( last.dirs ), undo: undoInfo() } )
+				} )
+			}
+
+			// Changes one album's title and artist. With "preview", only says where its folder would go.
+			if ( url.pathname === "/api/edit" ) {
+				const { dir, album, artist, move, preview } = body
+				const ok = function ( s ) { return typeof s === "string" && s.trim() && s.length <= 300 && !/\p{Cc}/u.test( s ) }
+				if ( !ok( album ) || !ok( artist ) ) return send( res, 400, { error: "Fill in both the title and the artist" } )
+				if ( !( await loadAlbums() ).some( function ( a ) { return a.dir === dir } ) ) return send( res, 400, { error: "Unknown album" } )
+				const want = JSON.stringify( { album: album.trim(), artist: artist.trim(), move: !!move } )
+				if ( preview ) return send( res, 200, JSON.parse( await python( [ "plan", ROOT, dir, want ] ) ) )
+				return await oneAtATime( async function () {
+					const file = newUndoFile()
+					let result, error
+					try {
+						result = JSON.parse( await python( [ "edit", ROOT, file, dir, want ] ) )
+					} catch ( err ) {
+						error = err.message
+					}
+					trimUndo()
+					await rescan()
+					send( res, error ? 500 : 200, { ...result, error, library: await loadAlbums(), undo: undoInfo() } )
 				} )
 			}
 
@@ -221,16 +268,15 @@ http.createServer( async function ( req, res ) {
 				return send( res, 400, { error: "Unknown album" } )
 			}
 			return await oneAtATime( async function () {
-				fs.mkdirSync( UNDO, { recursive: true } )
-				const newId = String( Math.max( Date.now(), +( undoIds().pop() || 0 ) + 1 ) )
+				const file = newUndoFile()
 				let result
 				try {
-					result = JSON.parse( await python( [ "change", ROOT, path.join( UNDO, newId + ".json" ), genre, ...dirs ] ) )
+					result = JSON.parse( await python( [ "change", ROOT, file, genre, ...dirs ] ) )
 				} catch ( err ) {
 					// Some tracks may have changed already: show them as they are, with Undo.
 					return send( res, 500, { error: err.message, albums: await refresh( dirs ), undo: undoInfo() } )
 				}
-				for ( const old of undoIds().slice( 0, -MAX_UNDO ) ) fs.unlinkSync( path.join( UNDO, old + ".json" ) )
+				trimUndo()
 				send( res, 200, { tracks: result.tracks, albums: await refresh( dirs ), undo: undoInfo() } )
 			} )
 		}
