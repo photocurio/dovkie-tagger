@@ -31,6 +31,8 @@
 			<label>Album title <input name="album" required maxlength="300" autocomplete="off"></label>
 			<label>Artist <input name="artist" required maxlength="300" autocomplete="off" list="artists"></label>
 			<datalist id="artists"></datalist>
+			<label>Year <input name="year" inputmode="numeric" pattern="[1-9][0-9]{3}" maxlength="4" autocomplete="off"></label>
+			<p id="edit-year" class="sub" aria-live="polite"></p>
 			<label class="check"><input type="checkbox" name="move"> Move the folder to match</label>
 			<p id="edit-folder" class="sub" aria-live="polite"></p>
 			<p class="buttons"><button type="button" class="small" id="edit-cancel">Cancel</button>

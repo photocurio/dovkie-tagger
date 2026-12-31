@@ -6,14 +6,15 @@
     python3 tags.py change ROOT LOG GENRE DIR...
                                            the same, after saving their old genres to the file LOG
     python3 tags.py edit ROOT LOG DIR JSON
-                                           changes the album title and artist of one album, and
+                                           changes the title, artist and year of one album, and
                                            moves its folder to match if JSON says so:
-                                           {"album": ..., "artist": ..., "move": true}
+                                           {"album": ..., "artist": ..., "year": ..., "move": true}
+                                           An empty year leaves the years alone.
     python3 tags.py plan ROOT DIR JSON     says where edit would move the folder
     python3 tags.py undo ROOT LOG          puts back what the change or edit in LOG replaced
     python3 tags.py cover ROOT DIR         the album's cover image, as raw bytes
 
-DIR is relative to ROOT. Only genre, album and artist tags are ever written.
+DIR is relative to ROOT. Only genre, album, artist and year tags are ever written.
 """
 import collections, json, os, re, sys
 import mutagen
@@ -116,6 +117,7 @@ def set_genre(path, genre):
 # Where each kind of file keeps the names of an album and its artists.
 FIELDS = {
     "album": ("TALB", "\xa9alb", "album"),
+    "year": ("TDRC", "\xa9day", "date"),
     "albumsort": ("TSOA", "soal", "albumsort"),
     "albumartist": ("TPE2", "aART", "albumartist"),
     "albumartistsort": ("TSO2", "soaa", "albumartistsort"),
@@ -128,6 +130,7 @@ FIELDS = {
 # Tags that would keep an old name alive once it changes. Lyrion looks artists
 # up by MusicBrainz id before name, so a new name needs the old id gone.
 FOLLOWERS = {
+    "year": [],
     "album": ["albumsort"],
     "albumartist": ["albumartistsort", "albumartistid"],
     "artist": ["artists", "artistsort", "artistid"],
@@ -202,6 +205,20 @@ def names(files, rel):
     return title or folder.replace("：", ":"), artist
 
 
+def year_of(f):
+    found = re.match(r"\d{4}", "".join(text_of(f, "year")[:1]).strip())
+    return found.group(0) if found and found.group(0) != "0000" else ""
+
+
+def years(files, rel):
+    """The year if the tracks agree, or "", then the one to sort by. The folder
+    name fills in if no track has one."""
+    found = [year_of(f) for f in files]
+    folder = re.match(r"^(\d{4}) - ", os.path.basename(rel))
+    common = most_common(found) or (folder.group(1) if folder else "")
+    return ("" if len(set(found) - {""}) > 1 else common), common
+
+
 def folder_name(name):
     # The same look-alikes the library already uses for characters a folder can't have.
     name = name.replace(":", "：").replace("/", "／").replace("\0", "").strip()
@@ -215,11 +232,13 @@ def same(a, b):
     return os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b)
 
 
-def new_home(root, rel, title, artist):
-    """Where the album's folder belongs: Artist/YYYY - Album. None if it's there already."""
+def new_home(root, rel, title, artist, year=""):
+    """Where the album's folder belongs: Artist/YYYY - Album, or Artist/Album if it
+    has no year in its name now. None if it's there already."""
     if len(rel.split(os.sep)) > 2:
         raise ValueError("this album is nested too deep to move its folder")
-    year = re.match(r"^\d{4} - ", os.path.basename(rel))
+    prefix = re.match(r"^\d{4} - ", os.path.basename(rel))
+    prefix = "" if not prefix else year + " - " if year else prefix.group(0)
     parent = folder_name(artist)
     if parent in SKIP:
         raise ValueError("the %s folder isn't for albums" % parent)
@@ -227,7 +246,7 @@ def new_home(root, rel, title, artist):
     for d in os.listdir(root):
         if same(os.path.join(root, d), os.path.join(root, parent)):
             parent = d
-    new = os.path.join(parent, (year.group(0) if year else "") + folder_name(title))
+    new = os.path.join(parent, prefix + folder_name(title))
     if same(os.path.join(root, rel), os.path.join(root, new)):
         return None
     if os.path.lexists(os.path.join(root, new)):
@@ -265,11 +284,18 @@ def move(root, a, b):
         os.rmdir(parent)
 
 
-def edit(root, log_path, rel, title, artist, move_folder):
+def plan(root, rel, want, opened):
+    # The folder's year only follows the tags when the year is being changed.
+    year = want.get("year", "")
+    return new_home(root, rel, want["album"], want["artist"], year if year != years(opened, rel)[0] else "")
+
+
+def edit(root, log_path, rel, want):
+    title, artist, year = want["album"], want["artist"], want.get("year", "")
     files = tracks(os.path.join(root, rel))
     opened = [open_audio(t) for t in files]
     old_title, old_artist = names(opened, rel)
-    new = new_home(root, rel, title, artist) if move_folder else None
+    new = plan(root, rel, want, opened) if want.get("move") else None
     log = []
     for t, f in zip(files, opened):
         put = {}
@@ -281,6 +307,8 @@ def edit(root, log_path, rel, title, artist, move_folder):
             by = "; ".join(text_of(f, "artist")).strip()
             if by.casefold() == old_artist.casefold() and VARIOUS not in (artist, old_artist):
                 put["artist"] = artist
+        if year and year_of(f) != year:
+            put["year"] = year
         touched = [x for k in put for x in [k] + FOLLOWERS[k]]
         log.append({"file": os.path.join(rel, os.path.basename(t)), "set": put, "old": {x: raw_field(f, x) for x in touched}})
     moves = moves_for(root, rel, new) if new else []
@@ -388,12 +416,14 @@ def album(root, rel):
         found = [g for g in found if g and g.lower() != "no genre"]
         genres.add(found[0] if found else "")
     title, artist = names(opened, rel)
-    year = re.match(r"^(\d{4}) - ", os.path.basename(rel))
+    year, sort_year = years(opened, rel)
     return {
         "dir": rel,
         "artist": artist,
         "album": title,
-        "year": year.group(1) if year else "",
+        "year": year,  # "" means none, or that the tracks disagree
+        "years": sorted({year_of(f) for f in opened} - {""}),
+        "sortYear": sort_year,
         "tracks": len(files),
         "genres": sorted(genres),  # "" means a track with no genre
     }
@@ -459,10 +489,11 @@ def main(argv):
         print(json.dumps(set_all(root, log_path, genre, dirs)))
     elif cmd == "edit":
         log_path, rel, want = argv[3], inside(root, argv[4]), json.loads(argv[5])
-        print(json.dumps(edit(root, log_path, rel, want["album"], want["artist"], want["move"])))
+        print(json.dumps(edit(root, log_path, rel, want)))
     elif cmd == "plan":
         rel, want = inside(root, argv[3]), json.loads(argv[4])
-        print(json.dumps({"folder": new_home(root, rel, want["album"], want["artist"])}))
+        opened = [open_audio(t) for t in tracks(os.path.join(root, rel))]
+        print(json.dumps({"folder": plan(root, rel, want, opened)}))
     elif cmd == "undo":
         print(json.dumps(undo(root, argv[3])))
     elif cmd == "cover":

@@ -41,6 +41,14 @@ function groupOf ( album ) {
 	return GENRES.includes( named[0] ) ? named[0] : OTHER
 }
 
+// The year, standing out if Lyrion won't have a single one for the album.
+function yearLine ( a ) {
+	const problem = a.years.length > 1 ? "Mixed years: " + a.years.join( ", " )
+		: !a.year ? "No year"
+		: !a.years.length ? `${a.year} (folder only)` : ""
+	return `<span class="year${problem ? " missing" : ""}" title="${esc( problem )}">${esc( problem || a.year )}</span>`
+}
+
 function card ( a ) {
 	const g = groupOf( a )
 	const note = g === MIXED ? a.genres.map( function ( x ) { return x || "none" } ).join( " / " )
@@ -49,7 +57,8 @@ function card ( a ) {
 		${online.get( a.dir ) === "" ? `<div class="noimg"></div>`
 			: `<img loading="lazy" src="${online.get( a.dir ) || "/cover?scan=" + scans + "&dir=" + encodeURIComponent( a.dir )}" alt="">`}
 		<span class="title">${esc( a.album )}</span>
-		<button class="artist" data-artist="${esc( a.artist )}">${esc( a.artist )}${a.year ? " · " + esc( a.year ) : ""}</button>
+		<button class="artist" data-artist="${esc( a.artist )}">${esc( a.artist )}</button>
+		${yearLine( a )}
 		<button class="edit" data-edit="${esc( a.dir )}" aria-label="Edit ${esc( a.album )}">Edit</button>
 		${note ? `<span class="genre">${esc( note )}</span>` : ""}
 	</div>`
@@ -61,7 +70,7 @@ function render () {
 	for ( const a of albums ) groups.get( groupOf( a ) ).push( a )
 
 	list.innerHTML = [ ...groups ].filter( function ( [ , items ] ) { return items.length } ).map( function ( [ name, items ] ) {
-		items.sort( function ( a, b ) { return cmp( a.artist, b.artist ) || cmp( a.year, b.year ) || cmp( a.album, b.album ) } )
+		items.sort( function ( a, b ) { return cmp( a.artist, b.artist ) || cmp( a.sortYear || "9999", b.sortYear || "9999" ) || cmp( a.album, b.album ) } )
 		return `<h2>${esc( name )} <small>${items.length}</small>${HINTS[name] ? `<span class="hint">${HINTS[name]}</span>` : ""}</h2>
 			<div class="grid">${items.map( card ).join( "" )}</div>
 			<hr>`
@@ -134,7 +143,7 @@ undoButton.addEventListener( "click", async function () {
 	render()
 	try {
 		const body = await post( "/api/undo", { id: undo.id } )
-		status.textContent = body.edit ? "Put back the old title, artist and folder."
+		status.textContent = body.edit ? "Put back the old title, artist, year and folder."
 				+ ( body.skipped ? ` Left ${count( body.skipped, "track" )} alone, changed or moved since.` : "" )
 				+ ( body.failed ? ` Couldn't change ${count( body.failed, "track" )}: ${body.error}` : "" )
 			: `Put back the old genres on ${count( body.restored, "track" )}.`
@@ -178,23 +187,42 @@ rescanButton.addEventListener( "click", async function () {
 	render()
 } )
 
-// Editing one album's title and artist.
+// Editing one album's title, artist and year.
 const dialog = document.getElementById( "edit" )
 const form = dialog.querySelector( "form" )
 const folderNote = document.getElementById( "edit-folder" )
 let editing = null
 let asked = 0
+let moveChosen = false // whether you've clicked the folder box yourself
 
 function openEditor ( dir ) {
 	editing = albums.find( function ( a ) { return a.dir === dir } )
 	if ( !editing || saving ) return
 	form.album.value = editing.album
 	form.artist.value = editing.artist
+	form.year.value = editing.year
 	form.move.checked = true
+	moveChosen = false
+	suggestYear( editing )
 	document.getElementById( "artists" ).innerHTML = [ ...new Set( albums.map( function ( a ) { return a.artist } ) ) ].sort( cmp )
 		.map( function ( a ) { return `<option value="${esc( a )}">` } ).join( "" )
 	dialog.showModal()
 	previewFolder()
+}
+
+// Says when the album first came out, if that isn't the year it has.
+const yearNote = document.getElementById( "edit-year" )
+async function suggestYear ( album ) {
+	const mixed = album.years.length > 1 ? `Its tracks say ${album.years.join( ", " )}. Leave this empty to keep them. ` : ""
+	yearNote.textContent = mixed
+	const res = await fetch( "/api/year?dir=" + encodeURIComponent( album.dir ) ).catch( function () { return null } )
+	const year = res?.ok && ( await res.json() ).year
+	if ( editing !== album || !year || year === album.year ) return
+	yearNote.textContent = mixed + `MusicBrainz says it first came out in ${year}. `
+	yearNote.append( Object.assign( document.createElement( "button" ), { type: "button", textContent: "Use " + year, onclick: function () {
+		form.year.value = year
+		form.year.dispatchEvent( new Event( "input", { bubbles: true } ) )
+	} } ) )
 }
 
 // Shows where the folder would go, or why it can't.
@@ -208,9 +236,10 @@ async function previewFolder () {
 		save.disabled = !!problem
 	}
 	if ( !form.album.value.trim() || !form.artist.value.trim() ) return show( "Fill in both the title and the artist.", true )
+	if ( !form.year.validity.valid ) return show( "The year should be four digits, like 1977.", true )
 	if ( !form.move.checked ) return show( `The folder stays at ${editing.dir}` )
 	try {
-		const { folder } = await post( "/api/edit", { dir: editing.dir, album: form.album.value, artist: form.artist.value, preview: true } )
+		const { folder } = await post( "/api/edit", { dir: editing.dir, album: form.album.value, artist: form.artist.value, year: form.year.value, preview: true } )
 		show( folder ? `${editing.dir} → ${folder}` : `The folder stays at ${editing.dir}` )
 	} catch ( err ) {
 		show( "Can't move the folder: " + err.message.replace( /^ValueError: /, "" ), true )
@@ -218,7 +247,13 @@ async function previewFolder () {
 }
 
 let typing
-form.addEventListener( "input", function () {
+form.addEventListener( "input", function ( e ) {
+	// A new year alone isn't a reason to move the folder, unless you say so.
+	if ( e.target === form.move ) moveChosen = true
+	if ( !moveChosen ) {
+		const renamed = form.album.value.trim() !== editing.album || form.artist.value.trim() !== editing.artist
+		form.move.checked = renamed || form.year.value.trim() === editing.year
+	}
 	clearTimeout( typing )
 	asked++ // forget an answer about what was typed before
 	document.getElementById( "edit-save" ).disabled = true
@@ -229,7 +264,7 @@ document.getElementById( "edit-cancel" ).addEventListener( "click", function () 
 form.addEventListener( "submit", async function ( e ) {
 	e.preventDefault()
 	if ( saving ) return
-	const want = { dir: editing.dir, album: form.album.value, artist: form.artist.value, move: form.move.checked }
+	const want = { dir: editing.dir, album: form.album.value, artist: form.artist.value, year: form.year.value, move: form.move.checked }
 	saving = true
 	dialog.close()
 	status.textContent = `Saving ${want.album}…`

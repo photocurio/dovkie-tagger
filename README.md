@@ -26,12 +26,15 @@ another folder, and `PORT` to use another port. Back up your music first.
 - **Re-scan** reads your Music folder again, to pick up albums you've added,
   removed or retagged in another app.
 - Edit `genres.json` to change the list of genres, then reload the page.
-- Point at an album and click **Edit** to change its title or artist. Names come
-  from the tags, as Lyrion shows them. The folder can move to match, as
-  `Artist/YYYY - Album`, joining the artist's folder if there is one already. It
-  never overwrites an album. Guest artists on single tracks are kept.
-- **Undo** puts back what the last change or edit replaced, even after a restart. Press it again to go back further, up to 20 changes. Tracks
-  you've retagged in another app since are left alone.
+- Point at an album and click **Edit** to change its title, artist or year.
+  They come from the tags, as Lyrion shows them. MusicBrainz suggests the year
+  the album first came out. An artist's albums are listed in order of year. The
+  folder can move to match, as `Artist/YYYY - Album`, joining the artist's
+  folder if there is one already. It never overwrites an album, and only adds a
+  year to folders that have one. Guest artists on single tracks are kept.
+- **Undo** puts back what the last change or edit replaced, even after a
+  restart. Press it again to go back further, up to 20 changes. Tracks you've
+  retagged in another app since are left alone.
 - Covers come from an image in the album folder, or one embedded in a track. If
   there's neither, the tagger asks your Lyrion server, if you've set `LMS` to its
   address (such as `LMS=http://192.168.1.20:9000` in a file named `.env`). After
@@ -42,8 +45,8 @@ another folder, and `PORT` to use another port. Back up your music first.
 - Undo history and online covers are kept in `data/`, or the folder set in `DATA`.
 - Albums with no genre, mixed genres, or a genre outside your list are shown
   first.
-- It handles FLAC, M4A, AIFF and MP3, and changes only the genre, album and
-  artist tags. A top-level
+- It handles FLAC, M4A, AIFF and MP3, and changes only the genre, album,
+  artist and year tags. A top-level
   `Radio` folder is left alone.
 - It only listens on this Mac (127.0.0.1), and only answers its own page.
 

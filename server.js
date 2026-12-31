@@ -16,7 +16,7 @@ const fs = require( "fs" )
 const os = require( "os" )
 const path = require( "path" )
 const { execFile } = require( "child_process" )
-const { findCover } = require( "./covers.js" )
+const { findCover, findYear } = require( "./covers.js" )
 
 try { process.loadEnvFile( path.join( __dirname, ".env" ) ) } catch ( e ) {} // no .env, or Node before 20.12
 
@@ -27,6 +27,7 @@ const DATA = path.resolve( process.env.DATA || path.join( HERE, "data" ) )
 const UNDO = path.join( DATA, "undo" )
 const COVERS = path.join( DATA, "covers" )
 const LMS = process.env.LMS
+const YEARS = path.join( DATA, "years" )
 const MAX_UNDO = 20
 const PUBLIC = path.join( HERE, "public" )
 const GENRES_FILE = path.resolve( process.env.GENRES || path.join( HERE, "genres.json" ) )
@@ -239,13 +240,14 @@ http.createServer( async function ( req, res ) {
 				} )
 			}
 
-			// Changes one album's title and artist. With "preview", only says where its folder would go.
+			// Changes one album's title, artist and year. With "preview", only says where its folder would go.
 			if ( url.pathname === "/api/edit" ) {
-				const { dir, album, artist, move, preview } = body
+				const { dir, album, artist, year = "", move, preview } = body
 				const ok = function ( s ) { return typeof s === "string" && s.trim() && s.length <= 300 && !/\p{Cc}/u.test( s ) }
 				if ( !ok( album ) || !ok( artist ) ) return send( res, 400, { error: "Fill in both the title and the artist" } )
+				if ( typeof year !== "string" || !/^([1-9]\d{3})?$/.test( year.trim() ) ) return send( res, 400, { error: "The year should be four digits, like 1977" } )
 				if ( !( await loadAlbums() ).some( function ( a ) { return a.dir === dir } ) ) return send( res, 400, { error: "Unknown album" } )
-				const want = JSON.stringify( { album: album.trim(), artist: artist.trim(), move: !!move } )
+				const want = JSON.stringify( { album: album.trim(), artist: artist.trim(), year: year.trim(), move: !!move } )
 				if ( preview ) return send( res, 200, JSON.parse( await python( [ "plan", ROOT, dir, want ] ) ) )
 				return await oneAtATime( async function () {
 					const file = newUndoFile()
@@ -279,6 +281,14 @@ http.createServer( async function ( req, res ) {
 				trimUndo()
 				send( res, 200, { tracks: result.tracks, albums: await refresh( dirs ), undo: undoInfo() } )
 			} )
+		}
+
+		// When an album first came out, as a suggestion for the Edit window.
+		if ( url.pathname === "/api/year" && req.method === "GET" ) {
+			const dir = url.searchParams.get( "dir" )
+			const album = ( await loadAlbums() ).find( function ( a ) { return a.dir === dir } )
+			if ( !album ) return send( res, 404, { error: "Unknown album" } )
+			return send( res, 200, { year: await findYear( album.artist, album.album, YEARS ) } )
 		}
 
 		if ( url.pathname === "/cover" && req.method === "GET" ) {

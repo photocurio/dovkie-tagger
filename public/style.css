@@ -50,10 +50,12 @@ hr { border: 0; border-top: 1px solid light-dark(#cfcfca, #444); margin: 1.75rem
 .card { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; cursor: grab; border-radius: 8px; padding: 4px; }
 .card img, .card .noimg { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; background: var(--line); display: block; }
 .card .title { font-weight: 600; font-size: 0.9rem; }
-.card .title, .card .artist, .card .genre { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card .title, .card .artist, .card .genre, .card .year { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .artist { font-size: 0.85rem; color: var(--muted); }
 .card .artist:hover { color: var(--fg); text-decoration: underline; }
 .card .genre { font-size: 0.8rem; color: var(--accent); }
+.card .year { font-size: 0.8rem; color: var(--muted); }
+.card .year.missing { color: var(--accent); }
 .card { position: relative; }
 .card .edit {
 	position: absolute; top: 10px; right: 10px; padding: 0.15rem 0.55rem; border-radius: 6px;
@@ -71,6 +73,9 @@ dialog input:not([type="checkbox"]) {
 	color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
 }
 dialog .check { color: var(--fg); }
+dialog input[name="year"] { width: 7rem; }
+#edit-year { font-size: 0.85rem; min-height: 1.6em; margin-top: -0.4rem; }
+#edit-year button { color: var(--accent); }
 #edit-folder { font-size: 0.85rem; min-height: 2.6em; overflow-wrap: anywhere; }
 #edit-folder.problem { color: var(--accent); }
 .buttons { display: flex; justify-content: flex-end; gap: 0.5rem; margin: 1rem 0 0; }

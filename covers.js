@@ -68,6 +68,19 @@ async function frontCover ( id ) {
 	return Buffer.from( await res.arrayBuffer() )
 }
 
+// The year an album first came out, as text, or "" if MusicBrainz doesn't say.
+// Remembered in the folder, so each album is asked about once.
+async function findYear ( artist, album, folder ) {
+	const key = crypto.createHash( "sha1" ).update( plain( artist ) + "\n" + plain( album ) ).digest( "hex" )
+	const file = path.join( folder, key + ".txt" )
+	const saved = await fs.promises.stat( file ).catch( function () { return null } )
+	if ( saved?.size || ( saved && Date.now() - saved.mtimeMs < RETRY_AFTER ) ) return fs.promises.readFile( file, "utf8" )
+	const found = ( await findAlbums( artist, album ) ).find( function ( g ) { return /^\d{4}/.test( g["first-release-date"] ) } )
+	const year = found ? found["first-release-date"].slice( 0, 4 ) : ""
+	await keep( file, year )
+	return year
+}
+
 // The cover Lyrion shows for this album, or null. Only reads from the server.
 async function lyrionCover ( artist, album, server ) {
 	const res = await fetch( new URL( "/jsonrpc.js", server ), {
@@ -119,4 +132,4 @@ async function findCover ( artist, album, folder, server ) {
 	return img
 }
 
-module.exports = { findCover }
+module.exports = { findCover, findYear }
