@@ -11,15 +11,21 @@
                                            {"album": ..., "artist": ..., "year": ..., "move": true}
                                            An empty year leaves the years alone.
     python3 tags.py plan ROOT DIR JSON     says where edit would move the folder
-    python3 tags.py undo ROOT LOG          puts back what the change or edit in LOG replaced
+    python3 tags.py crop ROOT LOG DIR      gives the album a cropped cover, read from stdin as
+                                           {"image": ..., "embed": ..., "width": ..., "height": ...},
+                                           pictures in base64. "embed" goes into every track, and
+                                           is width x height. "image" replaces the image file in
+                                           the folder, if there is one.
+    python3 tags.py undo ROOT LOG          puts back what the change, edit or crop in LOG replaced
     python3 tags.py cover ROOT DIR         the album's cover image, as raw bytes
 
-DIR is relative to ROOT. Only genre, album, artist and year tags are ever written.
+DIR is relative to ROOT. Only genre, album, artist and year tags and covers are ever written.
 """
-import collections, json, os, re, sys
+import base64, collections, hashlib, json, os, re, sys
 import mutagen
-from mutagen.id3 import ID3, TCON, TXXX, Frames
-from mutagen.mp4 import MP4, MP4FreeForm
+from mutagen.flac import FLAC, Picture
+from mutagen.id3 import APIC, ID3, TCON, TXXX, Frames
+from mutagen.mp4 import MP4, MP4Cover, MP4FreeForm
 
 AUDIO = (".flac", ".m4a", ".mp3", ".aif", ".aiff", ".ogg")
 SKIP = {"Radio"}  # top-level folders the tagger leaves alone
@@ -365,6 +371,8 @@ def undo(root, log_path):
         log = json.load(fh)
     if log["root"] != os.path.realpath(root):
         raise ValueError("that change was made in another music folder")
+    if "crop" in log:
+        return undo_crop(root, log_path, log)
     undo_moves(root, log.get("moves", []))
     restored, skipped, failed = 0, 0, []
     for t in log["tracks"]:
@@ -442,26 +450,183 @@ def scan(root):
     return out
 
 
+def folder_image(path):
+    """The name of the image file that serves as this folder's cover, or None."""
+    images = [f for f in os.listdir(path) if f.lower().endswith((".jpg", ".jpeg", ".png", ".webp")) and not f.startswith(".")]
+    return min(images, key=lambda f: (not f.lower().startswith(COVER_NAMES), f), default=None)
+
+
+def pictures(f):
+    """The pictures inside a track, in a form put_pictures can put back."""
+    if isinstance(f, FLAC):
+        return [{"data": p.data, "mime": p.mime, "type": int(p.type), "desc": p.desc, "width": p.width,
+                 "height": p.height, "depth": p.depth, "colors": p.colors} for p in f.pictures]
+    if f.tags is None:
+        return []
+    if isinstance(f.tags, ID3):
+        return [{"data": p.data, "mime": p.mime, "type": int(p.type), "desc": p.desc, "encoding": int(p.encoding)} for p in f.tags.getall("APIC")]
+    if isinstance(f, MP4):
+        return [{"data": bytes(p), "format": int(getattr(p, "imageformat", MP4Cover.FORMAT_JPEG))} for p in f.tags.get("covr", [])]
+    return []
+
+
+def put_pictures(f, pics):
+    if isinstance(f, FLAC):
+        f.clear_pictures()
+        for p in pics:
+            block = Picture()
+            for k, v in p.items():
+                setattr(block, k, v)
+            f.add_picture(block)
+        return
+    if f.tags is None:
+        f.add_tags()
+    if isinstance(f.tags, ID3):
+        f.tags.delall("APIC")
+        for p in pics:
+            f.tags.add(APIC(**p))
+    elif isinstance(f, MP4):
+        f.tags.pop("covr", None)
+        if pics:
+            f.tags["covr"] = [MP4Cover(p["data"], imageformat=p["format"]) for p in pics]
+    else:
+        raise ValueError("can't put a cover in this kind of file")
+
+
+def front(pics):
+    """Which picture is the cover: the one marked as the front, or else the first."""
+    return next((i for i, p in enumerate(pics) if p.get("type") == 3), 0)
+
+
 def cover(root, rel):
     path = os.path.join(root, rel)
-    images = [f for f in os.listdir(path) if f.lower().endswith((".jpg", ".jpeg", ".png", ".webp")) and not f.startswith(".")]
-    images.sort(key=lambda f: (not f.lower().startswith(COVER_NAMES), f))
-    if images:
-        with open(os.path.join(path, images[0]), "rb") as fh:
+    image = folder_image(path)
+    if image:
+        with open(os.path.join(path, image), "rb") as fh:
             return fh.read()
     for t in tracks(path):
         f = mutagen.File(t)
-        if f is None or f.tags is None:
-            continue
-        if getattr(f, "pictures", None):  # FLAC
-            return f.pictures[0].data
-        if isinstance(f.tags, ID3):
-            pics = f.tags.getall("APIC")
-            if pics:
-                return pics[0].data
-        if isinstance(f, MP4) and f.tags.get("covr"):
-            return bytes(f.tags["covr"][0])
+        pics = pictures(f) if f is not None else []
+        if pics:
+            return pics[front(pics)]["data"]
     return b""
+
+
+def kind(data):
+    return "jpeg" if data[:3] == b"\xff\xd8\xff" else "png" if data[:8] == b"\x89PNG\r\n\x1a\n" else ""
+
+
+def digest(data):
+    return hashlib.sha1(data).hexdigest()
+
+
+def write_file(path, data):
+    part = os.path.join(os.path.dirname(path), "." + os.path.basename(path) + ".part")
+    with open(part, "wb") as fh:
+        fh.write(data)
+    os.replace(part, path)
+
+
+def crop(root, log_path, rel, want):
+    """Lyrion shows the picture inside the tracks before any image file, and can
+    hold on to a cover it found online until the tracks change. So the cropped
+    cover goes into every track, as well as over the folder's image file."""
+    image, embed = (base64.b64decode(want[k], validate=True) for k in ("image", "embed"))
+    if not kind(image) or not kind(embed):
+        raise ValueError("the cropped cover isn't a JPEG or PNG image")
+    path = os.path.join(root, rel)
+    files = tracks(path)
+    opened = [open_audio(t) for t in files]
+    kept = {}  # each old picture once, however many tracks have it
+
+    def keep(data):
+        kept[digest(data)] = base64.b64encode(data).decode("ascii")
+        return digest(data)
+
+    log = [{"file": os.path.join(rel, os.path.basename(t)), "old": [dict(p, data=keep(p["data"])) for p in pictures(f)]} for t, f in zip(files, opened)]
+    images = []
+    name = folder_image(path)
+    if name:
+        with open(os.path.join(path, name), "rb") as fh:
+            old = fh.read()
+        new = name
+        if kind(old) != kind(image):  # a new kind of image needs a new ending
+            new = os.path.splitext(name)[0] + (".jpg" if kind(image) == "jpeg" else ".png")
+            if new != name:
+                if os.path.lexists(os.path.join(path, new)):
+                    raise ValueError("there's already a file called " + new)
+                images.append({"file": os.path.join(rel, name), "old": keep(old), "new": None})
+        images.append({"file": os.path.join(rel, new), "old": keep(old) if new == name else None, "new": digest(image)})
+    write_log(log_path, {"root": os.path.realpath(root), "crop": {"album": names(opened, rel)[0]}, "dirs": [rel],
+                         "embedded": digest(embed), "pictures": kept, "images": images, "tracks": log})
+    for f in opened:
+        pics = pictures(f)
+        i = front(pics)
+        mime = "image/" + kind(embed)
+        if isinstance(f, MP4):
+            new = {"data": embed, "format": int(MP4Cover.FORMAT_JPEG if kind(embed) == "jpeg" else MP4Cover.FORMAT_PNG)}
+        elif isinstance(f, FLAC):
+            new = {"data": embed, "mime": mime, "type": 3, "desc": "", "width": want["width"], "height": want["height"], "depth": 24, "colors": 0}
+        else:
+            new = {"data": embed, "mime": mime, "type": 3, "desc": "", "encoding": 0}
+        if pics and not isinstance(f, MP4):
+            new.update(type=pics[i]["type"], desc=pics[i]["desc"])
+            if "encoding" in new:
+                new["encoding"] = pics[i]["encoding"]
+        put_pictures(f, pics[:i] + [new] + pics[i + 1:])
+        save(f)
+    for x in reversed(images):  # the new file is there before the old one goes
+        full = os.path.join(root, x["file"])
+        if x["new"]:
+            write_file(full, image)
+        else:
+            os.remove(full)
+    return {"tracks": len(files), "image": bool(images)}
+
+
+def undo_crop(root, log_path, log):
+    def old(key):
+        return base64.b64decode(log["pictures"][key])
+
+    restored, skipped, failed, failed_images, error = 0, 0, [], [], ""
+    for t in log["tracks"]:
+        path = os.path.join(root, t["file"])
+        try:
+            # Leave tracks alone if they're gone, or got another cover since.
+            f = open_audio(path) if os.path.isfile(path) else None
+            pics = pictures(f) if f is not None else []
+            if not pics or digest(pics[front(pics)]["data"]) != log["embedded"]:
+                skipped += 1
+                continue
+            inside(root, os.path.dirname(t["file"]))
+            put_pictures(f, [dict(p, data=old(p["data"])) for p in t["old"]])
+            save(f)
+            restored += 1
+        except Exception as e:
+            failed.append(t)
+            error = error or str(e)
+    for x in log["images"]:
+        path = os.path.join(root, x["file"])
+        try:
+            now = None
+            if os.path.isfile(path):
+                with open(path, "rb") as fh:
+                    now = digest(fh.read())
+            if now != x["new"] or not os.path.isdir(os.path.dirname(path)):
+                continue  # replaced or moved since
+            inside(root, os.path.dirname(x["file"]))
+            if x["old"]:
+                write_file(path, old(x["old"]))
+            else:
+                os.remove(path)
+        except Exception as e:
+            failed_images.append(x)
+            error = error or str(e)
+    if failed or failed_images:
+        write_log(log_path, dict(log, tracks=failed, images=failed_images))
+    else:
+        os.remove(log_path)
+    return {"restored": restored, "skipped": skipped, "failed": len(failed) + len(failed_images), "error": error}
 
 
 def inside(root, rel):
@@ -494,6 +659,9 @@ def main(argv):
         rel, want = inside(root, argv[3]), json.loads(argv[4])
         opened = [open_audio(t) for t in tracks(os.path.join(root, rel))]
         print(json.dumps({"folder": plan(root, rel, want, opened)}))
+    elif cmd == "crop":
+        log_path, rel = argv[3], inside(root, argv[4])
+        print(json.dumps(crop(root, log_path, rel, json.load(sys.stdin))))
     elif cmd == "undo":
         print(json.dumps(undo(root, argv[3])))
     elif cmd == "cover":

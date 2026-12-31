@@ -32,7 +32,11 @@ another folder, and `PORT` to use another port. Back up your music first.
   folder can move to match, as `Artist/YYYY - Album`, joining the artist's
   folder if there is one already. It never overwrites an album, and only adds a
   year to folders that have one. Guest artists on single tracks are kept.
-- **Undo** puts back what the last change or edit replaced, even after a
+- **Crop cover**, in the Edit window, cuts a border off the album's cover. It
+  suggests where a white border ends, and you can drag the edges before saving.
+  The cropped cover goes into every track, because Lyrion shows that one first,
+  and replaces the image in the album folder if there is one.
+- **Undo** puts back what the last change, edit or crop replaced, even after a
   restart. Press it again to go back further, up to 20 changes. Tracks you've
   retagged in another app since are left alone.
 - Covers come from an image in the album folder, or one embedded in a track. If
@@ -41,13 +45,13 @@ another folder, and `PORT` to use another port. Back up your music first.
   that, the album is looked up on [MusicBrainz](https://musicbrainz.org)
   and its cover comes from the [Cover Art Archive](https://coverartarchive.org),
   so the artist and album names are sent there. Those covers are only shown on
-  the page, never saved to your music.
+  the page, and never saved to your music unless you crop them.
 - Undo history and online covers are kept in `data/`, or the folder set in `DATA`.
 - Albums with no genre, mixed genres, or a genre outside your list are shown
   first.
 - It handles FLAC, M4A, AIFF and MP3, and changes only the genre, album,
-  artist and year tags. A top-level
-  `Radio` folder is left alone.
+  artist and year tags, and the covers you crop. A top-level `Radio` folder is
+  left alone.
 - It only listens on this Mac (127.0.0.1), and only answers its own page.
 
 If a music server such as Lyrion plays these files, rescan its library after

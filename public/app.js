@@ -2,6 +2,8 @@
 // genre (or selecting them and clicking a genre) posts to /api/genre, which
 // writes the genre into every track of those albums.
 
+import { openCropper } from "/crop.js"
+
 let GENRES = []
 let albums = []
 const selected = new Set()
@@ -55,13 +57,23 @@ function card ( a ) {
 		: g === OTHER ? a.genres[0] : ""
 	return `<div class="card${selected.has( a.dir ) ? " selected" : ""}" draggable="true" data-dir="${esc( a.dir )}">
 		${online.get( a.dir ) === "" ? `<div class="noimg"></div>`
-			: `<img loading="lazy" src="${online.get( a.dir ) || "/cover?scan=" + scans + "&dir=" + encodeURIComponent( a.dir )}" alt="">`}
+			: `<img loading="lazy" src="${online.get( a.dir ) || coverAddress( a.dir )}" alt="">`}
 		<span class="title">${esc( a.album )}</span>
 		<button class="artist" data-artist="${esc( a.artist )}">${esc( a.artist )}</button>
 		${yearLine( a )}
 		<button class="edit" data-edit="${esc( a.dir )}" aria-label="Edit ${esc( a.album )}">Edit</button>
 		${note ? `<span class="genre">${esc( note )}</span>` : ""}
 	</div>`
+}
+
+// The address changes when the cover does, so the page loads it afresh.
+const recropped = new Map()
+function coverAddress ( dir ) {
+	return `/cover?scan=${scans}.${recropped.get( dir ) || 0}&dir=${encodeURIComponent( dir )}`
+}
+function coverChanged ( dir ) {
+	recropped.set( dir, ( recropped.get( dir ) || 0 ) + 1 )
+	online.delete( dir )
 }
 
 function render () {
@@ -143,7 +155,11 @@ undoButton.addEventListener( "click", async function () {
 	render()
 	try {
 		const body = await post( "/api/undo", { id: undo.id } )
-		status.textContent = body.edit ? "Put back the old title, artist, year and folder."
+		if ( body.crop ) for ( const a of body.albums ) coverChanged( a.dir )
+		status.textContent = body.crop ? `Put back the old cover of ${body.crop.album}.`
+				+ ( body.skipped ? ` Left ${count( body.skipped, "track" )} alone, changed or moved since.` : "" )
+				+ ( body.failed ? ` Couldn't change ${count( body.failed, "file" )}: ${body.error}` : "" )
+			: body.edit ? "Put back the old title, artist, year and folder."
 				+ ( body.skipped ? ` Left ${count( body.skipped, "track" )} alone, changed or moved since.` : "" )
 				+ ( body.failed ? ` Couldn't change ${count( body.failed, "track" )}: ${body.error}` : "" )
 			: `Put back the old genres on ${count( body.restored, "track" )}.`
@@ -204,11 +220,39 @@ function openEditor ( dir ) {
 	form.move.checked = true
 	moveChosen = false
 	suggestYear( editing )
+	showCover()
 	document.getElementById( "artists" ).innerHTML = [ ...new Set( albums.map( function ( a ) { return a.artist } ) ) ].sort( cmp )
 		.map( function ( a ) { return `<option value="${esc( a )}">` } ).join( "" )
 	dialog.showModal()
 	previewFolder()
 }
+
+// The album's cover, with a button to crop it. Hidden if there's no cover.
+const coverRow = document.getElementById( "edit-cover" )
+const coverImage = coverRow.querySelector( "img" )
+coverImage.addEventListener( "load", function () { coverRow.hidden = false } )
+function showCover () {
+	coverRow.hidden = true
+	coverImage.src = coverAddress( editing.dir ) + "&online"
+}
+
+document.getElementById( "edit-crop" ).addEventListener( "click", function () {
+	const album = editing
+	openCropper( coverImage.src, async function ( crop ) {
+		if ( saving ) throw new Error( "another change is being saved" )
+		saving = true
+		try {
+			const body = await post( "/api/crop", { dir: album.dir, ...crop } )
+			status.textContent = `Cropped the cover of ${album.album} (${count( body.tracks, "track" )}${body.image ? " and the image in its folder" : ""}).`
+		} finally {
+			// Even if it stopped halfway, show the cover as it is now.
+			saving = false
+			coverChanged( album.dir )
+			render()
+			if ( editing === album || editing?.dir === album.dir ) showCover()
+		}
+	} )
+} )
 
 // Says when the album first came out, if that isn't the year it has.
 const yearNote = document.getElementById( "edit-year" )
@@ -346,10 +390,10 @@ const wanted = []
 let looking = false
 
 document.addEventListener( "error", function ( e ) {
-	if ( e.target.tagName !== "IMG" ) return
-	const dir = e.target.closest( ".card" )?.dataset.dir
+	if ( e.target.tagName !== "IMG" || !e.target.closest( ".card" ) ) return
+	const dir = e.target.closest( ".card" ).dataset.dir
 	e.target.replaceWith( Object.assign( document.createElement( "div" ), { className: "noimg" } ) )
-	if ( dir && !online.has( dir ) && !wanted.includes( dir ) ) {
+	if ( !online.has( dir ) && !wanted.includes( dir ) ) {
 		wanted.push( dir )
 		lookOnline()
 	}

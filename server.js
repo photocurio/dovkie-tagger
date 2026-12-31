@@ -51,14 +51,16 @@ function readGenres () {
 }
 readGenres()
 
-function python ( args, binary ) {
+function python ( args, { binary, input } = {} ) {
 	return new Promise( function ( resolve, reject ) {
-		execFile( "python3", [ path.join( HERE, "tags.py" ), ...args ],
+		const child = execFile( "python3", [ path.join( HERE, "tags.py" ), ...args ],
 			{ maxBuffer: 64 * 1024 * 1024, encoding: binary ? "buffer" : "utf8" },
 			function ( err, stdout, stderr ) {
 				if ( err ) return reject( new Error( String( stderr ).trim().split( "\n" ).pop() || err.message ) )
 				resolve( stdout )
 			} )
+		child.stdin.on( "error", function () {} ) // it stopped before reading everything; its own error says why
+		child.stdin.end( input )
 	} )
 }
 
@@ -88,7 +90,7 @@ async function refresh ( dirs ) {
 	return updated
 }
 
-// Each change leaves a file in the undo folder with the genres it replaced,
+// Each change leaves a file in the undo folder with what it replaced,
 // named by time, so the last name is the newest change.
 function undoIds () {
 	try {
@@ -112,7 +114,7 @@ function lastChange () {
 	for ( const id of undoIds().reverse() ) {
 		try {
 			const log = JSON.parse( fs.readFileSync( path.join( UNDO, id + ".json" ), "utf8" ) )
-			if ( log.root === fs.realpathSync( ROOT ) ) return { id, genre: log.genre, edit: log.edit, dirs: log.dirs }
+			if ( log.root === fs.realpathSync( ROOT ) ) return { id, genre: log.genre, edit: log.edit, crop: log.crop, dirs: log.dirs }
 		} catch ( e ) {}
 	}
 	return null
@@ -122,7 +124,7 @@ function undoInfo () {
 	const last = lastChange()
 	if ( !last ) return null
 	const n = last.dirs.length
-	return { id: last.id, label: last.edit ? `edit of ${last.edit.album}` : `${last.genre} on ${n} album${n === 1 ? "" : "s"}` }
+	return { id: last.id, label: last.edit ? `edit of ${last.edit.album}` : last.crop ? `crop of ${last.crop.album}` : `${last.genre} on ${n} album${n === 1 ? "" : "s"}` }
 }
 
 // Changes run one at a time, even from two windows.
@@ -157,7 +159,7 @@ const covers = new Map()
 async function localCover ( dir ) {
 	const state = await folderState( dir )
 	if ( covers.get( dir )?.state !== state ) {
-		const img = python( [ "cover", ROOT, dir ], true )
+		const img = python( [ "cover", ROOT, dir ], { binary: true } )
 		covers.set( dir, { state, img } )
 		img.catch( function () { covers.delete( dir ) } )
 	}
@@ -182,15 +184,20 @@ function send ( res, status, body, type = "application/json" ) {
 	res.end( type === "application/json" ? JSON.stringify( body ) : body )
 }
 
-function readJson ( req ) {
+function readJson ( req, limit ) {
 	return new Promise( function ( resolve, reject ) {
-		let body = ""
+		const parts = []
+		let size = 0
 		req.on( "data", function ( c ) {
-			body += c
-			if ( body.length > 1e6 ) req.destroy()
+			parts.push( c )
+			size += c.length
+			if ( size > limit ) {
+				req.destroy()
+				reject( new Error( "That's too big to save" ) )
+			}
 		} )
 		req.on( "end", function () {
-			try { resolve( JSON.parse( body ) ) } catch ( e ) { reject( new Error( "Bad JSON" ) ) }
+			try { resolve( JSON.parse( Buffer.concat( parts ).toString() ) ) } catch ( e ) { reject( new Error( "Bad JSON" ) ) }
 		} )
 	} )
 }
@@ -213,11 +220,11 @@ http.createServer( async function ( req, res ) {
 			return send( res, 200, { ...readGenres(), albums: await loadAlbums(), undo: undoInfo() } )
 		}
 
-		if ( [ "/api/genre", "/api/undo", "/api/rescan", "/api/edit" ].includes( url.pathname ) && req.method === "POST" ) {
+		if ( [ "/api/genre", "/api/undo", "/api/rescan", "/api/edit", "/api/crop" ].includes( url.pathname ) && req.method === "POST" ) {
 			const origin = req.headers.origin
 			if ( !String( req.headers["content-type"] ).startsWith( "application/json" ) ) return send( res, 415, { error: "Send JSON" } )
 			if ( origin && new URL( origin ).hostname !== host ) return send( res, 403, { error: "Wrong origin" } )
-			const body = await readJson( req )
+			const body = await readJson( req, url.pathname === "/api/crop" ? 64e6 : 1e6 ) // a crop carries pictures
 			const { genre, dirs, id } = body
 
 			if ( url.pathname === "/api/rescan" ) {
@@ -236,7 +243,7 @@ http.createServer( async function ( req, res ) {
 						await rescan()
 						return send( res, 200, { ...result, edit: true, library: await loadAlbums(), undo: undoInfo() } )
 					}
-					send( res, 200, { ...result, albums: await refresh( last.dirs ), undo: undoInfo() } )
+					send( res, 200, { ...result, crop: last.crop, albums: await refresh( last.dirs ), undo: undoInfo() } )
 				} )
 			}
 
@@ -260,6 +267,25 @@ http.createServer( async function ( req, res ) {
 					trimUndo()
 					await rescan()
 					send( res, error ? 500 : 200, { ...result, error, library: await loadAlbums(), undo: undoInfo() } )
+				} )
+			}
+
+			// Saves a cropped cover, made by the page, in one album.
+			if ( url.pathname === "/api/crop" ) {
+				const { dir, image, embed, width, height } = body
+				const size = function ( n ) { return Number.isInteger( n ) && n > 0 && n < 20000 }
+				if ( typeof image !== "string" || typeof embed !== "string" || !size( width ) || !size( height ) ) return send( res, 400, { error: "Bad request" } )
+				if ( !( await loadAlbums() ).some( function ( a ) { return a.dir === dir } ) ) return send( res, 400, { error: "Unknown album" } )
+				return await oneAtATime( async function () {
+					const file = newUndoFile()
+					let result, error
+					try {
+						result = JSON.parse( await python( [ "crop", ROOT, file, dir ], { input: JSON.stringify( { image, embed, width, height } ) } ) )
+					} catch ( err ) {
+						error = err.message
+					}
+					trimUndo()
+					send( res, error ? 500 : 200, { ...result, error, albums: await refresh( [ dir ] ), undo: undoInfo() } )
 				} )
 			}
 

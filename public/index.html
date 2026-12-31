@@ -28,6 +28,7 @@
 	<dialog id="edit" aria-labelledby="edit-heading">
 		<form method="dialog">
 			<h2 id="edit-heading">Edit album</h2>
+			<p id="edit-cover" hidden><img alt=""> <button type="button" class="small" id="edit-crop">Crop cover…</button></p>
 			<label>Album title <input name="album" required maxlength="300" autocomplete="off"></label>
 			<label>Artist <input name="artist" required maxlength="300" autocomplete="off" list="artists"></label>
 			<datalist id="artists"></datalist>
@@ -38,6 +39,36 @@
 			<p class="buttons"><button type="button" class="small" id="edit-cancel">Cancel</button>
 				<button type="submit" class="small" id="edit-save">Save</button></p>
 		</form>
+	</dialog>
+	<dialog id="crop" aria-labelledby="crop-heading">
+		<h2 id="crop-heading">Crop cover</h2>
+		<div class="crop-area">
+			<div id="crop-stage">
+				<canvas id="crop-whole"></canvas>
+				<div id="crop-box">
+					<button type="button" data-sides="top" aria-label="Top edge"></button>
+					<button type="button" data-sides="right" aria-label="Right edge"></button>
+					<button type="button" data-sides="bottom" aria-label="Bottom edge"></button>
+					<button type="button" data-sides="left" aria-label="Left edge"></button>
+					<button type="button" data-sides="top left" aria-label="Top left corner"></button>
+					<button type="button" data-sides="top right" aria-label="Top right corner"></button>
+					<button type="button" data-sides="bottom right" aria-label="Bottom right corner"></button>
+					<button type="button" data-sides="bottom left" aria-label="Bottom left corner"></button>
+				</div>
+			</div>
+			<figure>
+				<canvas id="crop-preview"></canvas>
+				<figcaption id="crop-size" class="sub"></figcaption>
+			</figure>
+		</div>
+		<p id="crop-note" class="sub" aria-live="polite"></p>
+		<p class="buttons">
+			<button type="button" class="small" id="crop-find">Find white border</button>
+			<button type="button" class="small" id="crop-all">Whole cover</button>
+			<span class="gap"></span>
+			<button type="button" class="small" id="crop-cancel">Cancel</button>
+			<button type="button" class="small" id="crop-save">Save crop</button>
+		</p>
 	</dialog>
 </body>
 </html>
