@@ -13,6 +13,7 @@ const zones = document.getElementById( "genres" )
 const list = document.getElementById( "albums" )
 const status = document.getElementById( "status" )
 const undoButton = document.getElementById( "undo" )
+const rescanButton = document.getElementById( "rescan" )
 
 function esc ( s ) {
 	return String( s ?? "" ).replace( /[&<>"']/g, function ( c ) {
@@ -46,7 +47,7 @@ function card ( a ) {
 		: g === OTHER ? a.genres[0] : ""
 	return `<div class="card${selected.has( a.dir ) ? " selected" : ""}" draggable="true" data-dir="${esc( a.dir )}">
 		${online.get( a.dir ) === "" ? `<div class="noimg"></div>`
-			: `<img loading="lazy" src="${online.get( a.dir ) || "/cover?dir=" + encodeURIComponent( a.dir )}" alt="">`}
+			: `<img loading="lazy" src="${online.get( a.dir ) || "/cover?scan=" + scans + "&dir=" + encodeURIComponent( a.dir )}" alt="">`}
 		<span class="title">${esc( a.album )}</span>
 		<button class="artist" data-artist="${esc( a.artist )}">${esc( a.artist )}${a.year ? " · " + esc( a.year ) : ""}</button>
 		${note ? `<span class="genre">${esc( note )}</span>` : ""}
@@ -74,6 +75,7 @@ function render () {
 
 	undoButton.hidden = !undo
 	undoButton.disabled = saving
+	rescanButton.disabled = saving
 	if ( undo ) undoButton.textContent = `Undo ${undo.genre} on ${count( undo.albums, "album" )}`
 }
 
@@ -127,6 +129,37 @@ undoButton.addEventListener( "click", async function () {
 			+ ( body.failed ? ` Couldn't change ${count( body.failed, "track" )}: ${body.error}` : "" )
 	} catch ( err ) {
 		status.textContent = "Couldn't undo: " + err.message
+	}
+	saving = false
+	render()
+} )
+
+// Reads the music folder again, and says what's different.
+let scans = 0 // part of each cover's address, so a re-scan loads them afresh
+rescanButton.addEventListener( "click", async function () {
+	if ( saving ) return
+	saving = true
+	status.textContent = "Re-scanning your Music folder…"
+	render()
+	try {
+		const res = await fetch( "/api/rescan", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" } )
+		const body = await res.json()
+		if ( !res.ok ) throw new Error( body.error || res.statusText )
+		const before = new Map( albums.map( function ( a ) { return [ a.dir, JSON.stringify( a ) ] } ) )
+		const now = new Set( body.albums.map( function ( a ) { return a.dir } ) )
+		const added = body.albums.filter( function ( a ) { return !before.has( a.dir ) } ).length
+		const removed = albums.filter( function ( a ) { return !now.has( a.dir ) } ).length
+		const changed = body.albums.filter( function ( a ) { return before.has( a.dir ) && before.get( a.dir ) !== JSON.stringify( a ) } ).length
+		GENRES = body.genres
+		albums = body.albums
+		undo = body.undo
+		for ( const d of selected ) if ( !now.has( d ) ) selected.delete( d )
+		online.clear()
+		scans++
+		const news = [ added && `${added} added`, removed && `${removed} removed`, changed && `${changed} changed` ].filter( Boolean )
+		status.textContent = body.genresError || `Re-scanned ${count( albums.length, "album" )}: ${news.join( ", " ) || "nothing new"}.`
+	} catch ( err ) {
+		status.textContent = "Couldn't re-scan: " + err.message
 	}
 	saving = false
 	render()

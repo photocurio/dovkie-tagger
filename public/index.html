@@ -13,10 +13,13 @@
 	<aside id="genres" aria-label="Genres"></aside>
 	<main>
 		<header class="top">
-			<h1>Dovkie Tagger</h1>
+			<div class="title-row">
+				<h1>Dovkie Tagger</h1>
+				<button id="rescan" class="small" title="Read your Music folder again">Re-scan</button>
+			</div>
 			<p class="sub">Drag albums onto a genre, or select some and click a genre.
 				Click an artist's name to select all their albums.</p>
-			<p class="status"><span id="status" aria-live="polite"></span> <button id="undo" hidden></button></p>
+			<p class="status"><span id="status" aria-live="polite"></span> <button id="undo" class="small" hidden></button></p>
 		</header>
 		<div id="albums"><p class="sub">Reading your library…</p></div>
 		<p class="sub foot">Changes are saved to the files in your Music folder straight away.

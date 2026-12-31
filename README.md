@@ -21,6 +21,8 @@ another folder, and `PORT` to use another port. Back up your music first.
 
 - Drag an album onto a genre, or select albums and click a genre. Click an
   artist's name to select all of their albums.
+- **Re-scan** reads your Music folder again, to pick up albums you've added,
+  removed or retagged in another app.
 - Edit `genres.json` to change the list of genres, then reload the page.
 - **Undo** puts back the genres each track had before the last change, even
   after a restart. Press it again to go back further, up to 20 changes. Tracks

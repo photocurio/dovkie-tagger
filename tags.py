@@ -159,7 +159,10 @@ def album(root, rel):
     files = tracks(path)
     genres = set()
     for t in files:
-        names = [g.strip() for g in get_genres(t)]
+        try:
+            names = [g.strip() for g in get_genres(t)]
+        except Exception as e:
+            raise ValueError("can't read %s (%s)" % (os.path.relpath(t, root), e))
         names = [g for g in names if g and g.lower() != "no genre"]
         genres.add(names[0] if names else "")
     folder = os.path.basename(rel)

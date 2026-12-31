@@ -69,6 +69,13 @@ async function loadAlbums () {
 	return albums
 }
 
+// Reads the whole music folder again. If that fails, the old list stays.
+async function rescan () {
+	if ( !fs.existsSync( ROOT ) ) throw new Error( `can't find ${ROOT}` ) // not the same as an empty library
+	const list = JSON.parse( await python( [ "scan", ROOT ] ) )
+	albums = Promise.resolve( list )
+}
+
 // Reads these albums again after a change. Returns just them.
 async function refresh ( dirs ) {
 	const list = await loadAlbums()
@@ -185,11 +192,18 @@ http.createServer( async function ( req, res ) {
 			return send( res, 200, { ...readGenres(), albums: await loadAlbums(), undo: undoInfo() } )
 		}
 
-		if ( [ "/api/genre", "/api/undo" ].includes( url.pathname ) && req.method === "POST" ) {
+		if ( [ "/api/genre", "/api/undo", "/api/rescan" ].includes( url.pathname ) && req.method === "POST" ) {
 			const origin = req.headers.origin
 			if ( !String( req.headers["content-type"] ).startsWith( "application/json" ) ) return send( res, 415, { error: "Send JSON" } )
 			if ( origin && new URL( origin ).hostname !== host ) return send( res, 403, { error: "Wrong origin" } )
 			const { genre, dirs, id } = await readJson( req )
+
+			if ( url.pathname === "/api/rescan" ) {
+				return await oneAtATime( async function () {
+					await rescan()
+					send( res, 200, { ...readGenres(), albums: await loadAlbums(), undo: undoInfo() } )
+				} )
+			}
 
 			if ( url.pathname === "/api/undo" ) {
 				return await oneAtATime( async function () {
